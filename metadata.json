@@ -1,0 +1,6 @@
+{
+  "name": "Kuro Room",
+  "description": "Local-first pro photo catalog, culling, and linear-light RAW darkroom powered by local LLMs and GPU shaders.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}
