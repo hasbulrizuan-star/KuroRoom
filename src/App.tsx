@@ -58,6 +58,7 @@ import {
   testLocalLLMConnection,
 } from './engine/localLlm';
 import { ExportProgress, ExportSettings, runMultiThreadedExport } from './engine/exportPool';
+import { decodeRawFileInBrowser } from './engine/rawDecoder';
 import { buildInitialCatalog } from './engine/sampleCatalog';
 import { CanvasViewer } from './components/CanvasViewer';
 import { InspectorPanel } from './components/InspectorPanel';
@@ -68,7 +69,7 @@ import { ExportModal, LLMSettingsDrawer, SelectiveCopyModal } from './components
 
 type ViewMode = 'library' | 'develop';
 
-const RAW_EXT_RE = /\.(dng|arw|cr2|cr3|nef|raf|orf|rw2)$/i;
+const RAW_EXT_RE = /\.(dng|arw|cr2|cr3|nef|raf|orf|rw2|pef)$/i;
 
 function formatBytes(bytes: number): string {
   if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
@@ -485,12 +486,30 @@ export default function App() {
         return;
       }
       const newItems: PhotoItem[] = [];
+      let lastError = '';
       for (const file of valid) {
         const isRaw = RAW_EXT_RE.test(file.name);
         const ext = (file.name.split('.').pop() || 'IMG').toUpperCase();
-        const url = URL.createObjectURL(file);
+        let url = '';
         try {
-          const img = await decodeImageElement(url);
+          let width = 1200;
+          let height = 900;
+          let parsedExif: Partial<PhotoItem['exif']> = {};
+
+          if (isRaw) {
+            flashNotice(`Extracting preview from ${file.name}...`);
+            const decoded = await decodeRawFileInBrowser(file);
+            url = decoded.objectUrl;
+            width = decoded.width;
+            height = decoded.height;
+            parsedExif = decoded.exif;
+          } else {
+            url = URL.createObjectURL(file);
+            const img = await decodeImageElement(url);
+            width = img.naturalWidth || 1200;
+            height = img.naturalHeight || 900;
+          }
+
           const cv = await analyzeImageCV(url);
           newItems.push({
             id: `imp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -498,8 +517,8 @@ export default function App() {
             src: url,
             isRaw,
             rawMode: 'match-preview',
-            width: img.naturalWidth || 1200,
-            height: img.naturalHeight || 900,
+            width,
+            height,
             flag: 'none',
             rating: 0,
             colorLabel: 'none',
@@ -508,14 +527,16 @@ export default function App() {
             exportedAt: null,
             isEdited: false,
             exif: {
-              camera: 'Imported',
-              lens: '—',
-              focalLength: '—',
-              aperture: '—',
-              shutterSpeed: '—',
-              iso: 100,
-              capturedAt: new Date(file.lastModified).toISOString().slice(0, 19).replace('T', ' '),
-              dimensions: `${img.naturalWidth} × ${img.naturalHeight}`,
+              camera: parsedExif.camera || (isRaw ? `${ext} Camera` : 'Imported'),
+              lens: parsedExif.lens || '—',
+              focalLength: parsedExif.focalLength || '—',
+              aperture: parsedExif.aperture || '—',
+              shutterSpeed: parsedExif.shutterSpeed || '—',
+              iso: parsedExif.iso || 100,
+              capturedAt:
+                parsedExif.capturedAt ||
+                new Date(file.lastModified).toISOString().slice(0, 19).replace('T', ' '),
+              dimensions: `${width} × ${height}`,
               fileSize: formatBytes(file.size),
               format: ext,
               colorSpace: isRaw ? 'Linear Rec.709' : 'sRGB',
@@ -525,8 +546,9 @@ export default function App() {
             cv,
             createdAt: Date.now(),
           });
-        } catch {
-          URL.revokeObjectURL(url);
+        } catch (err) {
+          if (url) URL.revokeObjectURL(url);
+          lastError = err instanceof Error ? err.message : `Could not decode ${file.name}`;
         }
       }
       if (newItems.length > 0) {
@@ -534,7 +556,7 @@ export default function App() {
         setActiveId(newItems[0].id);
         flashNotice(`Imported ${newItems.length} photo(s)`);
       } else {
-        flashNotice('Could not decode selected RAW container in browser; use native Tauri build for LibRaw.');
+        flashNotice(lastError || 'Could not decode selected file in browser.');
       }
     },
     [flashNotice]
