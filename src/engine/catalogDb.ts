@@ -1,5 +1,6 @@
 import {
   CopySelectionState,
+  CullCriteria,
   GradingPreset,
   LLMConfig,
   MaskPreset,
@@ -19,6 +20,22 @@ const LS_COPY_SEL = 'kuro_copy_selection_v1';
 const LS_USER_PRESETS = 'kuro_user_presets_v1';
 const LS_MASK_PRESETS = 'kuro_mask_presets_v1';
 const LS_GRADING_PRESETS = 'kuro_grading_presets_v1';
+const LS_CULL_CRITERIA = 'kuro_cull_criteria_v1';
+
+export const DEFAULT_CULL_CRITERIA: CullCriteria = {
+  sharpPickMin: 58,
+  sharpBlurMax: 24,
+  maxMotionBlur: 55,
+  checkEyesOpen: true,
+  eyeOpenMin: 0.65,
+  maxHighlightClipPct: 12,
+  rejectOverblownFaces: true,
+  flagWhiteBalanceCast: true,
+  burstPreferSharpest: true,
+  pickScoreMin: 62,
+  rejectScoreMax: 30,
+  customRubric: 'Prioritize tack-sharp eyes, clean skin highlights, flattering expression, and reject duplicates or motion-blurred frames.',
+};
 
 export const DEFAULT_LLM_CONFIG: LLMConfig = {
   provider: 'ollama',
@@ -190,6 +207,24 @@ export function loadGradingPresets(): GradingPreset[] {
 export function saveGradingPresets(presets: GradingPreset[]): void {
   try {
     localStorage.setItem(LS_GRADING_PRESETS, JSON.stringify(presets));
+  } catch {
+    // ignore
+  }
+}
+
+export function loadCullCriteria(): CullCriteria {
+  try {
+    const raw = localStorage.getItem(LS_CULL_CRITERIA);
+    if (!raw) return { ...DEFAULT_CULL_CRITERIA };
+    return { ...DEFAULT_CULL_CRITERIA, ...JSON.parse(raw) };
+  } catch {
+    return { ...DEFAULT_CULL_CRITERIA };
+  }
+}
+
+export function saveCullCriteria(criteria: CullCriteria): void {
+  try {
+    localStorage.setItem(LS_CULL_CRITERIA, JSON.stringify(criteria));
   } catch {
     // ignore
   }

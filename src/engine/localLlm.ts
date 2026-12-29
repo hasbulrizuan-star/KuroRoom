@@ -1,6 +1,8 @@
 import {
   Adjustments,
-  CVAnalysis,
+  CullBreakdown,
+  CullCriteria,
+  CullCriterionLine,
   FilmProfileId,
   FlagStatus,
   LLMConfig,
@@ -9,6 +11,7 @@ import {
 } from './types';
 import { clamp, cloneAdjustments, warmthToKelvin } from './toneMath';
 import { FILM_PROFILES } from './profiles';
+import { DEFAULT_CULL_CRITERIA } from './catalogDb';
 
 export interface LLMConnectionTestResult {
   ok: boolean;
@@ -51,12 +54,17 @@ export async function testLocalLLMConnection(config: LLMConfig): Promise<LLMConn
     }
   } catch (err) {
     const isAbort = err instanceof Error && err.name === 'AbortError';
+    const isBuiltIn = /:18432\b/.test(base);
     return {
       ok: false,
       models: [],
-      message: isAbort
-        ? 'Timed out reaching local server. Ensure Ollama/LM Studio is running with CORS enabled.'
-        : `Unreachable at ${base}. Start Ollama or LM Studio locally.`,
+      message: isBuiltIn
+        ? isAbort
+          ? `Timed out reaching Built-In App Backend (${base}). Click Start Built-In Backend above once llama-server.exe and a .gguf model are installed.`
+          : `Built-In App Backend is not running at ${base}. Install llama-server.exe + a .gguf model, then click Start Built-In Backend above.`
+        : isAbort
+          ? 'Timed out reaching local server. Ensure Ollama/LM Studio is running with CORS enabled.'
+          : `Unreachable at ${base}. Start Ollama or LM Studio locally.`,
     };
   } finally {
     clearTimeout(timeout);
@@ -400,94 +408,283 @@ export interface CullDecision {
   critique: string;
   colorLabel: PhotoItem['colorLabel'];
   source: 'local-llm' | 'cv-engine';
+  breakdown: CullBreakdown;
 }
 
-export function evaluatePhotoCullCV(photo: PhotoItem, allPhotos: PhotoItem[]): CullDecision {
+export function evaluatePhotoCullCV(
+  photo: PhotoItem,
+  allPhotos: PhotoItem[],
+  criteria: CullCriteria = DEFAULT_CULL_CRITERIA
+): CullDecision {
   const cv = photo.cv;
   if (!cv) {
-    return { flag: 'none', rating: 2, critique: 'Pending CV analysis', colorLabel: 'none', source: 'cv-engine' };
+    return {
+      flag: 'none',
+      rating: 2,
+      critique: 'Pending CV analysis',
+      colorLabel: 'none',
+      source: 'cv-engine',
+      breakdown: { score: 50, source: 'cv-engine', lines: [] },
+    };
   }
 
   let score = 50;
   const notes: string[] = [];
+  const lines: CullCriterionLine[] = [];
 
-  if (cv.isBlurry) {
-    score -= 34;
-    notes.push(`motion blur (${cv.sharpness}/100)`);
-  } else if (cv.sharpness >= 62) {
-    score += 24;
+  // 1. Focus / Sharpness
+  if (cv.sharpness < criteria.sharpBlurMax) {
+    const delta = -32;
+    score += delta;
+    notes.push(`soft focus (${cv.sharpness}/${criteria.sharpBlurMax})`);
+    lines.push({
+      label: `Sharpness (blur < ${criteria.sharpBlurMax})`,
+      measured: `${cv.sharpness} / 100`,
+      status: 'fail',
+      delta,
+    });
+  } else if (cv.sharpness >= criteria.sharpPickMin) {
+    const delta = 24;
+    score += delta;
     notes.push('tack sharp');
-  } else if (cv.sharpness >= 42) {
-    score += 10;
+    lines.push({
+      label: `Sharpness (pick ≥ ${criteria.sharpPickMin})`,
+      measured: `${cv.sharpness} / 100`,
+      status: 'pass',
+      delta,
+    });
+  } else if (cv.sharpness >= (criteria.sharpBlurMax + criteria.sharpPickMin) * 0.5) {
+    const delta = 10;
+    score += delta;
     notes.push('sharp');
+    lines.push({
+      label: 'Sharpness',
+      measured: `${cv.sharpness} / 100`,
+      status: 'pass',
+      delta,
+    });
+  } else {
+    lines.push({
+      label: 'Sharpness',
+      measured: `${cv.sharpness} / 100`,
+      status: 'info',
+      delta: 0,
+    });
   }
 
+  // 2. Motion blur
+  if (cv.motionBlur > criteria.maxMotionBlur) {
+    const delta = -16;
+    score += delta;
+    notes.push(`motion blur (${cv.motionBlur})`);
+    lines.push({
+      label: `Motion Blur (max ${criteria.maxMotionBlur})`,
+      measured: `${cv.motionBlur} / 100`,
+      status: 'fail',
+      delta,
+    });
+  } else {
+    lines.push({
+      label: `Motion Blur (max ${criteria.maxMotionBlur})`,
+      measured: `${cv.motionBlur} / 100`,
+      status: 'pass',
+      delta: 0,
+    });
+  }
+
+  // 3. Face & Eyes
   if (cv.face.detected) {
-    if (cv.face.eyeOpenRatio >= 0.72) {
-      score += 12;
-      notes.push('eyes open');
-    } else if (cv.face.eyeOpenRatio < 0.5) {
-      score -= 18;
-      notes.push('soft/closed eyes');
+    if (criteria.checkEyesOpen) {
+      if (cv.face.eyeOpenRatio >= criteria.eyeOpenMin) {
+        const delta = 12;
+        score += delta;
+        notes.push('eyes open');
+        lines.push({
+          label: `Eyes Open (min ${Math.round(criteria.eyeOpenMin * 100)}%)`,
+          measured: `${Math.round(cv.face.eyeOpenRatio * 100)}%`,
+          status: 'pass',
+          delta,
+        });
+      } else {
+        const delta = -18;
+        score += delta;
+        notes.push('soft/closed eyes');
+        lines.push({
+          label: `Eyes Open (min ${Math.round(criteria.eyeOpenMin * 100)}%)`,
+          measured: `${Math.round(cv.face.eyeOpenRatio * 100)}%`,
+          status: 'fail',
+          delta,
+        });
+      }
     }
-    if (cv.face.condition === 'overblown') {
-      score -= 14;
+    if (cv.face.condition === 'overblown' && criteria.rejectOverblownFaces) {
+      const delta = -14;
+      score += delta;
       notes.push('overblown face');
+      lines.push({
+        label: 'Face Highlights',
+        measured: `${cv.face.faceBlownPct.toFixed(1)}% blown`,
+        status: 'fail',
+        delta,
+      });
     } else if (cv.face.condition === 'split-lit') {
-      score += 4;
+      const delta = 4;
+      score += delta;
       notes.push('split-lit portrait');
+      lines.push({
+        label: 'Face Lighting',
+        measured: 'Split-lit',
+        status: 'pass',
+        delta,
+      });
+    } else {
+      lines.push({
+        label: 'Face Lighting',
+        measured: cv.face.condition,
+        status: 'pass',
+        delta: 0,
+      });
+    }
+  } else {
+    lines.push({
+      label: 'Face Detection',
+      measured: 'None',
+      status: 'info',
+      delta: 0,
+    });
+  }
+
+  // 4. Highlight clipping
+  if (cv.highlightClipPct > criteria.maxHighlightClipPct) {
+    const delta = -10;
+    score += delta;
+    notes.push('heavy highlight clip');
+    lines.push({
+      label: `Highlight Clip (max ${criteria.maxHighlightClipPct}%)`,
+      measured: `${cv.highlightClipPct.toFixed(1)}%`,
+      status: 'warn',
+      delta,
+    });
+  } else {
+    lines.push({
+      label: `Highlight Clip (max ${criteria.maxHighlightClipPct}%)`,
+      measured: `${cv.highlightClipPct.toFixed(1)}%`,
+      status: 'pass',
+      delta: 0,
+    });
+  }
+
+  // 5. White Balance cast flag
+  if (criteria.flagWhiteBalanceCast) {
+    if (cv.wb.faceCastDetected) {
+      notes.push(`${cv.wb.castLabel.toLowerCase()} on face`);
+      lines.push({
+        label: 'WB Cast Check',
+        measured: `${cv.wb.castLabel} on face`,
+        status: 'warn',
+        delta: 0,
+      });
+    } else if (cv.wb.isOff) {
+      notes.push(cv.wb.castLabel.toLowerCase());
+      lines.push({
+        label: 'WB Cast Check',
+        measured: cv.wb.castLabel,
+        status: 'warn',
+        delta: 0,
+      });
+    } else {
+      lines.push({
+        label: 'WB Cast Check',
+        measured: 'Neutral',
+        status: 'pass',
+        delta: 0,
+      });
     }
   }
 
-  if (cv.highlightClipPct > 12) {
-    score -= 10;
-    notes.push('heavy highlight clip');
-  }
-
-  if (cv.wb.faceCastDetected) {
-    notes.push(`${cv.wb.castLabel.toLowerCase()} on face`);
-  } else if (cv.wb.isOff) {
-    notes.push(cv.wb.castLabel.toLowerCase());
-  }
-
-  // Burst rank boost for sharpest frame
-  if (photo.burstGroupId) {
+  // 6. Burst sequence ranking
+  if (criteria.burstPreferSharpest && photo.burstGroupId) {
     const group = allPhotos.filter((p) => p.burstGroupId === photo.burstGroupId && p.cv);
     if (group.length > 1) {
       const best = group.reduce((a, b) => ((a.cv?.sharpness || 0) >= (b.cv?.sharpness || 0) ? a : b));
       if (best.id === photo.id) {
-        score += 15;
+        const delta = 15;
+        score += delta;
         notes.unshift('Sharpest frame in burst');
+        lines.push({
+          label: `Burst Rank (${group.length} frames)`,
+          measured: '#1 sharpest',
+          status: 'pass',
+          delta,
+        });
       } else {
-        score -= 8;
+        const delta = -8;
+        score += delta;
         notes.unshift('Alternate burst frame');
+        lines.push({
+          label: `Burst Rank (${group.length} frames)`,
+          measured: 'Alternate',
+          status: 'warn',
+          delta,
+        });
       }
     }
   }
 
-  const rating = clamp(Math.round(score / 18), 1, 5);
-  const flag: FlagStatus = score >= 62 ? 'pick' : score < 32 ? 'reject' : 'none';
+  const finalScore = Math.round(clamp(score, 0, 100));
+  const rating = clamp(Math.round(finalScore / 18), 1, 5);
+  const flag: FlagStatus =
+    finalScore >= criteria.pickScoreMin
+      ? 'pick'
+      : finalScore < criteria.rejectScoreMax
+        ? 'reject'
+        : 'none';
   const colorLabel: PhotoItem['colorLabel'] =
-    flag === 'pick' ? 'green' : flag === 'reject' ? 'red' : cv.wb.faceCastDetected ? 'yellow' : 'none';
+    flag === 'pick'
+      ? 'green'
+      : flag === 'reject'
+        ? 'red'
+        : criteria.flagWhiteBalanceCast && cv.wb.faceCastDetected
+          ? 'yellow'
+          : 'none';
 
   const prefix = flag === 'reject' ? 'Reject: ' : '';
   const critique = prefix + (notes.slice(0, 3).join(', ') || 'Balanced exposure and tone');
-  return { flag, rating, critique: critique.charAt(0).toUpperCase() + critique.slice(1), colorLabel, source: 'cv-engine' };
+  return {
+    flag,
+    rating,
+    critique: critique.charAt(0).toUpperCase() + critique.slice(1),
+    colorLabel,
+    source: 'cv-engine',
+    breakdown: { score: finalScore, lines, source: 'cv-engine' },
+  };
 }
 
 export async function runPhotoCullWithLLM(
   photo: PhotoItem,
   allPhotos: PhotoItem[],
-  config: LLMConfig
+  config: LLMConfig,
+  criteria: CullCriteria = DEFAULT_CULL_CRITERIA
 ): Promise<CullDecision> {
-  const cvDecision = evaluatePhotoCullCV(photo, allPhotos);
+  const cvDecision = evaluatePhotoCullCV(photo, allPhotos, criteria);
   const base = normalizeEndpoint(config.endpoint);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 9000);
 
   try {
     const imgB64 = config.sendPreviewImage ? await encodeResizedPreviewBase64(photo.src, 384) : null;
-    const prompt = `Inspect this photo for pro culling. Telemetry:\n${summarizeCVForPrompt(photo)}\n\nRespond ONLY JSON: {"flag":"pick|none|reject","rating":1..5,"critique":"concise 1-line reason"}`;
+    const rubric = [
+      `Sharpness pick >= ${criteria.sharpPickMin}, blur reject < ${criteria.sharpBlurMax}`,
+      `Max motion blur: ${criteria.maxMotionBlur}`,
+      criteria.checkEyesOpen ? `Eyes open min ratio: ${Math.round(criteria.eyeOpenMin * 100)}%` : 'Ignore eyes-open check',
+      `Max highlight clip: ${criteria.maxHighlightClipPct}%`,
+      criteria.rejectOverblownFaces ? 'Penalize overblown face skin highlights' : 'Allow bright face highlights',
+      criteria.customRubric ? `Custom rubric: ${criteria.customRubric}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n- ');
+
+    const prompt = `Inspect this photo for pro culling.\nCriteria:\n- ${rubric}\n\nTelemetry:\n${summarizeCVForPrompt(photo)}\n\nRespond ONLY JSON: {"flag":"pick|none|reject","rating":1..5,"critique":"concise 1-line reason"}`;
     let text = '';
     if (config.provider === 'ollama') {
       const res = await fetch(`${base}/api/chat`, {
@@ -547,6 +744,7 @@ export async function runPhotoCullWithLLM(
       critique,
       colorLabel: flag === 'pick' ? 'green' : flag === 'reject' ? 'red' : cvDecision.colorLabel,
       source: 'local-llm',
+      breakdown: { ...cvDecision.breakdown, source: 'local-llm' },
     };
   } catch {
     return cvDecision;

@@ -445,3 +445,31 @@ export interface GradingPreset {
   name: string;
   grading: ColorGrading;
 }
+
+export interface CullCriteria {
+  sharpPickMin: number; // >= this gets tack-sharp pick bonus (default 58)
+  sharpBlurMax: number; // < this counts as blurry/soft (default 24)
+  maxMotionBlur: number; // > this penalizes motion blur (default 55)
+  checkEyesOpen: boolean; // penalize closed/soft eyes when face detected
+  eyeOpenMin: number; // 0.3..0.95 (default 0.65)
+  maxHighlightClipPct: number; // % (default 12)
+  rejectOverblownFaces: boolean;
+  flagWhiteBalanceCast: boolean;
+  burstPreferSharpest: boolean;
+  pickScoreMin: number; // >= this => Pick (default 62)
+  rejectScoreMax: number; // < this => Reject (default 30)
+  customRubric: string; // injected into Vision-LLM culling prompt
+}
+
+export interface CullCriterionLine {
+  label: string;
+  measured: string;
+  status: 'pass' | 'warn' | 'fail' | 'info';
+  delta: number;
+}
+
+export interface CullBreakdown {
+  score: number;
+  lines: CullCriterionLine[];
+  source: 'local-llm' | 'cv-engine';
+}

@@ -9,10 +9,12 @@ import {
   Star,
   Check,
   X,
+  SlidersHorizontal,
 } from 'lucide-react';
 import {
   Adjustments,
   CopySelectionState,
+  CullCriteria,
   CustomLut,
   FilmProfileId,
   FlagStatus,
@@ -39,11 +41,13 @@ import {
   clearCatalogDB,
   loadCatalogPhotos,
   loadCopySelection,
+  loadCullCriteria,
   loadGradingPresets,
   loadLLMConfig,
   loadMaskPresets,
   loadUserPresets,
   saveCopySelection,
+  saveCullCriteria,
   saveGradingPresets,
   saveLLMConfig,
   saveMaskPresets,
@@ -65,7 +69,7 @@ import { InspectorPanel } from './components/InspectorPanel';
 import { CopilotBar } from './components/CopilotBar';
 import { LibraryFilter, LibraryGrid } from './components/LibraryGrid';
 import { Filmstrip } from './components/Filmstrip';
-import { ExportModal, LLMSettingsDrawer, SelectiveCopyModal } from './components/Modals';
+import { CullCriteriaModal, ExportModal, LLMSettingsDrawer, SelectiveCopyModal } from './components/Modals';
 
 type ViewMode = 'library' | 'develop';
 
@@ -149,6 +153,8 @@ export default function App() {
   const [llmConfig, setLlmConfig] = useState<LLMConfig>(() => loadLLMConfig());
   const [llmStatus, setLlmStatus] = useState<'unknown' | 'online' | 'offline'>('unknown');
   const [llmDrawerOpen, setLlmDrawerOpen] = useState(false);
+  const [cullCriteria, setCullCriteria] = useState<CullCriteria>(() => loadCullCriteria());
+  const [cullCriteriaOpen, setCullCriteriaOpen] = useState(false);
   const [copilotBusy, setCopilotBusy] = useState(false);
   const [proposal, setProposal] = useState<LLMProposal | null>(null);
   const [previewingBefore, setPreviewingBefore] = useState(false);
@@ -417,7 +423,8 @@ export default function App() {
     [flashNotice]
   );
 
-  const handleBatchAICull = useCallback(async () => {
+  const handleBatchAICull = useCallback(async (overrideCriteria?: CullCriteria) => {
+    const activeCriteria = overrideCriteria || cullCriteria;
     const ids = targetBatchIds();
     flashNotice(`Analyzing ${ids.length} photo(s)...`);
     let picks = 0;
@@ -428,8 +435,8 @@ export default function App() {
       if (!photo) continue;
       const decision =
         llmStatus === 'online'
-          ? await runPhotoCullWithLLM(photo, photos, llmConfig)
-          : evaluatePhotoCullCV(photo, photos);
+          ? await runPhotoCullWithLLM(photo, photos, llmConfig, activeCriteria)
+          : evaluatePhotoCullCV(photo, photos, activeCriteria);
       if (decision.flag === 'pick') picks++;
       if (decision.flag === 'reject') rejects++;
       updates.set(id, decision);
@@ -443,7 +450,7 @@ export default function App() {
       return next;
     });
     flashNotice(`AI Cull complete: ${picks} picked · ${rejects} rejected`);
-  }, [targetBatchIds, photos, llmStatus, llmConfig, flashNotice]);
+  }, [targetBatchIds, photos, llmStatus, llmConfig, cullCriteria, flashNotice]);
 
   const handleSelectBestFromBursts = useCallback(() => {
     if (burstGroups.size === 0) return;
@@ -500,10 +507,15 @@ export default function App() {
         height: number,
         isRaw: boolean,
         parsedExif: Partial<PhotoItem['exif']>,
-        elapsedMs?: number
+        elapsedMs?: number,
+        rotate90: 0 | 1 | 2 | 3 = 0
       ) => {
         const ext = (file.name.split('.').pop() || 'IMG').toUpperCase();
         const itemId = `imp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        const initAdj = createDefaultAdjustments();
+        if (rotate90 !== 0) {
+          initAdj.crop.rotate90 = rotate90;
+        }
         const placeholder: PhotoItem = {
           id: itemId,
           filename: file.name,
@@ -535,7 +547,7 @@ export default function App() {
             colorSpace: isRaw ? 'Linear Rec.709' : 'sRGB',
             isRaw,
           },
-          adjustments: createDefaultAdjustments(),
+          adjustments: initAdj,
           cv: null,
           createdAt: Date.now(),
         };
@@ -593,7 +605,8 @@ export default function App() {
                     result.height,
                     true,
                     result.exif,
-                    result.elapsedMs
+                    result.elapsedMs,
+                    result.rotate90
                   );
                 } else if (error) {
                   lastError = error;
@@ -1021,7 +1034,8 @@ export default function App() {
           onAutoWBAll={() => runBatchAutoWB(photos.map((p) => p.id))}
           onBatchAutoSelected={() => runBatchAutoTone(targetBatchIds())}
           onBatchAutoWBSelected={() => runBatchAutoWB(targetBatchIds())}
-          onBatchAICull={handleBatchAICull}
+          onBatchAICull={() => void handleBatchAICull()}
+          onOpenCullCriteria={() => setCullCriteriaOpen(true)}
           onSelectBestFromBursts={handleSelectBestFromBursts}
           onBatchReset={() => {
             const ids = targetBatchIds();
@@ -1162,6 +1176,15 @@ export default function App() {
                   >
                     <ClipboardPaste className="w-3 h-3" />
                     <span>Paste</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCullCriteriaOpen(true)}
+                    className="px-2 py-0.5 rounded text-[#a1a1aa] hover:text-white flex items-center gap-1 whitespace-nowrap"
+                    title="View & edit AI culling criteria"
+                  >
+                    <SlidersHorizontal className="w-3 h-3" />
+                    <span className="hidden md:inline">Criteria</span>
                   </button>
                   <button
                     type="button"
@@ -1406,6 +1429,9 @@ export default function App() {
                 };
                 commitAdjustments(next);
               }}
+              allPhotos={photos}
+              cullCriteria={cullCriteria}
+              onOpenCullCriteria={() => setCullCriteriaOpen(true)}
             />
           )}
         </div>
@@ -1422,6 +1448,21 @@ export default function App() {
           setLlmStatus(st);
           saveLLMConfig(cfg);
           flashNotice(`Saved ${cfg.provider} endpoint (${st})`);
+        }}
+      />
+
+      <CullCriteriaModal
+        open={cullCriteriaOpen}
+        criteria={cullCriteria}
+        onClose={() => setCullCriteriaOpen(false)}
+        onSave={(next, rerun) => {
+          setCullCriteria(next);
+          saveCullCriteria(next);
+          if (rerun) {
+            void handleBatchAICull(next);
+          } else {
+            flashNotice('Saved AI culling criteria');
+          }
         }}
       />
 

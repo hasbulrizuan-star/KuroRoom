@@ -11,6 +11,7 @@ import {
   ClipboardPaste,
   Layers,
   ScanEye,
+  SlidersHorizontal,
 } from 'lucide-react';
 import { CopySelectionState, FilmProfileId, FlagStatus, PhotoItem } from '../engine/types';
 import { FILM_PROFILES } from '../engine/profiles';
@@ -49,6 +50,7 @@ interface LibraryGridProps {
   onBatchAutoSelected: () => void;
   onBatchAutoWBSelected: () => void;
   onBatchAICull: () => void;
+  onOpenCullCriteria: () => void;
   onSelectBestFromBursts: () => void;
   onBatchReset: () => void;
   onBatchRemove: () => void;
@@ -101,6 +103,7 @@ export const LibraryGrid: React.FC<LibraryGridProps> = ({
   onBatchAutoSelected,
   onBatchAutoWBSelected,
   onBatchAICull,
+  onOpenCullCriteria,
   onSelectBestFromBursts,
   onBatchReset,
   onBatchRemove,
@@ -160,6 +163,15 @@ export const LibraryGrid: React.FC<LibraryGridProps> = ({
           >
             <ScanEye className="w-3.5 h-3.5" />
             <span>AI Cull</span>
+          </button>
+          <button
+            type="button"
+            onClick={onOpenCullCriteria}
+            className="px-2 py-1.5 text-[11px] bg-[#1a1a1e] hover:bg-[#25252b] border border-[#292930] text-[#d4d4d8] hover:text-white rounded flex items-center gap-1 whitespace-nowrap shrink-0"
+            title="View & edit culling criteria"
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5" />
+            <span>Criteria</span>
           </button>
           <button
             type="button"

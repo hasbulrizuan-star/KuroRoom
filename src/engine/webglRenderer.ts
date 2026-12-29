@@ -122,7 +122,7 @@ vec3 srgbToLinear(vec3 c) {
 vec3 linearToSrgb(vec3 c) {
   vec3 v = max(c, vec3(0.0));
   vec3 lo = v * 12.92;
-  vec3 hi = 1.055 * pow(v, vec3(1.0 / 2.4)) - 0.055;
+  vec3 hi = 1.055 * pow(max(v, vec3(1e-6)), vec3(1.0 / 2.4)) - 0.055;
   return mix(lo, hi, step(vec3(0.0031308), v));
 }
 
@@ -359,7 +359,8 @@ void main() {
         float a = fi * GA;
         vec2 off = vec2(cos(a), sin(a)) * r * uTexelSize;
         vec3 s = texture(uImage, clamp(uv + off, 0.0, 1.0)).rgb;
-        float wt = 1.0 + pow(max(0.0, luma(s) - 0.65), 2.0) * 3.0;
+        float bh = max(0.0, luma(s) - 0.65);
+        float wt = 1.0 + bh * bh * 3.0;
         acc += s * wt;
         wSum += wt;
       }

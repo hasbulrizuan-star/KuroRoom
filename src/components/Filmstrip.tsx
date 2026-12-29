@@ -8,6 +8,13 @@ interface FilmstripProps {
   onSelect: (id: string) => void;
 }
 
+function shortFrameLabel(filename: string): string {
+  const stem = filename.replace(/\.[^.]+$/, '');
+  const match = stem.match(/(?:^|[_\-\s])(\d{3,5})(?=[_\-\s]|$)/) || stem.match(/(\d{3,5})/);
+  if (match) return match[1];
+  return stem.slice(-6);
+}
+
 export const Filmstrip: React.FC<FilmstripProps> = ({ photos, activeId, onSelect }) => {
   return (
     <div className="h-[88px] shrink-0 bg-[#101012] border-t border-[#222227] px-3 py-2 flex items-center gap-2 overflow-x-auto">
@@ -31,7 +38,7 @@ export const Filmstrip: React.FC<FilmstripProps> = ({ photos, activeId, onSelect
             />
             <div className="pointer-events-none absolute inset-x-0 bottom-0 h-5 bg-gradient-to-t from-black/80 to-transparent" />
             <div className="absolute bottom-0.5 left-1 right-1 flex items-center justify-between text-[9px] text-white/90 font-mono tabular-nums">
-              <span className="truncate max-w-[54px]">{photo.filename.split('.')[0].slice(-4)}</span>
+              <span className="truncate max-w-[54px]">{shortFrameLabel(photo.filename)}</span>
               <span className="flex items-center gap-0.5 shrink-0">
                 {photo.rating > 0 && (
                   <>

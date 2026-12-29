@@ -85,6 +85,34 @@ fn write_sidecar_recipe(photo_path: String, recipe_json: String) -> Result<Strin
     Ok(sidecar)
 }
 
+#[tauri::command]
+fn open_local_folder(path: String) -> Result<(), String> {
+    let p = Path::new(&path);
+    let _ = fs::create_dir_all(p);
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer")
+            .arg(&path)
+            .spawn()
+            .map_err(|e| format!("Failed to open Explorer: {}", e))?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(&path)
+            .spawn()
+            .map_err(|e| format!("Failed to open Finder: {}", e))?;
+    }
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(&path)
+            .spawn()
+            .map_err(|e| format!("Failed to open folder: {}", e))?;
+    }
+    Ok(())
+}
+
 fn main() {
     tauri::Builder::default()
         .manage(AiBackendState::default())
@@ -94,6 +122,7 @@ fn main() {
             ai_backend_status,
             ai_backend_start,
             ai_backend_stop,
+            open_local_folder,
             export_image_rayon,
             write_sidecar_recipe
         ])

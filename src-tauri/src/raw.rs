@@ -113,8 +113,75 @@ pub fn extract_single_raw_preview(raw_path: &str, cache_dir: &str) -> RawPreview
     }
 }
 
+fn is_displayable_jpeg(bytes: &[u8], start: usize) -> (bool, bool) {
+    if start + 4 > bytes.len() || bytes[start] != 0xff || bytes[start + 1] != 0xd8 {
+        return (false, false);
+    }
+    let limit = (start + 65_536).min(bytes.len().saturating_sub(1));
+    let mut i = start + 2;
+    let mut has_jfif_or_exif = false;
+    let mut adobe_rgb_raw = false;
+    let mut sof_ok = false;
+
+    while i < limit {
+        if bytes[i] != 0xff {
+            return (false, false);
+        }
+        while i < limit && bytes[i] == 0xff {
+            i += 1;
+        }
+        if i >= limit {
+            return (false, false);
+        }
+        let marker = bytes[i];
+        i += 1;
+        if marker == 0x00 || marker == 0x01 || (0xd0..=0xd7).contains(&marker) {
+            continue;
+        }
+        if marker == 0xd9 || marker == 0xda {
+            break;
+        }
+        if i + 2 > limit {
+            return (false, false);
+        }
+        let seg_len = u16::from_be_bytes([bytes[i], bytes[i + 1]]) as usize;
+        if seg_len < 2 || i + seg_len > bytes.len() {
+            return (false, false);
+        }
+        if marker == 0xe0 && seg_len >= 6 && &bytes[i + 2..i + 6] == b"JFIF" {
+            has_jfif_or_exif = true;
+        } else if marker == 0xe1 && seg_len >= 6 && &bytes[i + 2..i + 6] == b"Exif" {
+            has_jfif_or_exif = true;
+        } else if marker == 0xee && seg_len >= 14 && &bytes[i + 2..i + 7] == b"Adobe" {
+            if bytes[i + 13] == 0 {
+                adobe_rgb_raw = true;
+            }
+        } else if matches!(
+            marker,
+            0xc3 | 0xc5 | 0xc6 | 0xc7 | 0xc9 | 0xca | 0xcb | 0xcd | 0xce | 0xcf
+        ) {
+            return (false, false);
+        } else if matches!(marker, 0xc0 | 0xc1 | 0xc2) {
+            if seg_len < 11 {
+                return (false, false);
+            }
+            let precision = bytes[i + 2];
+            let h = u16::from_be_bytes([bytes[i + 3], bytes[i + 4]]);
+            let w = u16::from_be_bytes([bytes[i + 5], bytes[i + 6]]);
+            let comps = bytes[i + 7];
+            if precision != 8 || comps != 3 || w < 160 || h < 120 {
+                return (false, false);
+            }
+            sof_ok = true;
+        }
+        i += seg_len;
+    }
+
+    (sof_ok && !adobe_rgb_raw, has_jfif_or_exif)
+}
+
 fn find_largest_jpeg(bytes: &[u8]) -> Option<(usize, usize)> {
-    let mut best: Option<(usize, usize)> = None;
+    let mut best: Option<(usize, usize, bool)> = None;
     let mut i = 0;
     let len = bytes.len();
 
@@ -122,12 +189,29 @@ fn find_largest_jpeg(bytes: &[u8]) -> Option<(usize, usize)> {
         if bytes[i] == 0xff
             && bytes[i + 1] == 0xd8
             && bytes[i + 2] == 0xff
-            && matches!(bytes[i + 3], 0xe0 | 0xe1 | 0xdb | 0xc0 | 0xee)
+            && matches!(bytes[i + 3], 0xe0 | 0xe1 | 0xdb | 0xc0 | 0xc2)
         {
+            let (ok, has_hdr) = is_displayable_jpeg(bytes, i);
+            if !ok {
+                i += 4;
+                continue;
+            }
             if let Some(end) = find_jpeg_end(bytes, i) {
                 let sz = end - i;
-                if sz >= 24_576 && best.map(|(s, e)| sz > e - s).unwrap_or(true) {
-                    best = Some((i, end));
+                if sz >= 16_384 {
+                    let replace = match best {
+                        None => true,
+                        Some((bs, be, bh)) => {
+                            if has_hdr != bh {
+                                has_hdr
+                            } else {
+                                sz > be - bs
+                            }
+                        }
+                    };
+                    if replace {
+                        best = Some((i, end, has_hdr));
+                    }
                 }
                 i = end;
                 continue;
@@ -137,7 +221,7 @@ fn find_largest_jpeg(bytes: &[u8]) -> Option<(usize, usize)> {
         }
         i += 1;
     }
-    best
+    best.map(|(s, e, _)| (s, e))
 }
 
 fn find_jpeg_end(bytes: &[u8], start: usize) -> Option<usize> {

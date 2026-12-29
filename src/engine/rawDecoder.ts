@@ -6,8 +6,10 @@ export interface DecodedRawResult {
   width: number;
   height: number;
   format: string;
+  orientation: number;
+  rotate90: 0 | 1 | 2 | 3;
   exif: Partial<ExifData>;
-  mode: 'raf-jpeg' | 'tiff-ifd-jpeg' | 'scanned-jpeg' | 'direct';
+  mode: 'raf-jpeg' | 'tiff-ifd-jpeg' | 'dng-rgb-strip' | 'scanned-jpeg' | 'direct';
   elapsedMs: number;
 }
 
@@ -73,6 +75,8 @@ export async function decodeRawBatchParallel(
           width: res.width,
           height: res.height,
           format: res.format || 'RAW',
+          orientation: res.orientation || 1,
+          rotate90: res.rotate90 || 0,
           exif: res.exif || {},
           mode: res.mode || 'scanned-jpeg',
           elapsedMs: res.elapsedMs,

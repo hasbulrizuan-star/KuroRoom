@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import {
   Adjustments,
+  CullCriteria,
   CustomLut,
   GradingPreset,
   HSLBandKey,
@@ -28,6 +29,7 @@ import {
 import { HSL_BANDS, warmthToKelvin } from '../engine/toneMath';
 import { FILM_PROFILES, WB_PRESETS } from '../engine/profiles';
 import { MASK_CATEGORIES, MASK_TARGETS } from '../engine/masking';
+import { evaluatePhotoCullCV } from '../engine/localLlm';
 import {
   AccordionSection,
   ColorWheelControl,
@@ -78,6 +80,9 @@ interface InspectorPanelProps {
   onSaveMaskPreset: (name: string, mask: MaskLayer) => void;
   onSaveGradingPreset: (name: string) => void;
   onApplyGradingPreset: (preset: GradingPreset) => void;
+  allPhotos: PhotoItem[];
+  cullCriteria: CullCriteria;
+  onOpenCullCriteria: () => void;
 }
 
 const BAND_COLORS: Record<HSLBandKey, string> = {
@@ -135,6 +140,9 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onSaveMaskPreset,
   onSaveGradingPreset,
   onApplyGradingPreset,
+  allPhotos,
+  cullCriteria,
+  onOpenCullCriteria,
 }) => {
   const [tab, setTab] = useState<'edit' | 'masks' | 'presets' | 'info'>('edit');
   const [hslBand, setHslBand] = useState<HSLBandKey>('orange');
@@ -1046,6 +1054,71 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 ))}
               </dl>
             </div>
+
+            {photo.cv && (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="font-semibold text-[#f4f4f6]">Culling Criteria Breakdown</h3>
+                  <button
+                    type="button"
+                    onClick={onOpenCullCriteria}
+                    className="text-[10.5px] text-[#e85d2a] hover:text-[#f26c3a]"
+                  >
+                    Edit Rules
+                  </button>
+                </div>
+                {(() => {
+                  const res = evaluatePhotoCullCV(photo, allPhotos, cullCriteria);
+                  return (
+                    <div className="rounded bg-[#111113] border border-[#232329] p-2 space-y-1.5">
+                      <div className="flex items-center justify-between text-[11px] pb-1 border-b border-[#222227]">
+                        <span className="text-[#a1a1aa]">
+                          Total Score (Pick ≥ {cullCriteria.pickScoreMin} · Reject &lt; {cullCriteria.rejectScoreMax})
+                        </span>
+                        <span
+                          className={`font-mono tabular-nums font-semibold ${
+                            res.flag === 'pick'
+                              ? 'text-[#22c55e]'
+                              : res.flag === 'reject'
+                                ? 'text-[#ef4444]'
+                                : 'text-[#e4e4e7]'
+                          }`}
+                        >
+                          {res.breakdown.score}
+                        </span>
+                      </div>
+                      <dl className="divide-y divide-[#1e1e24]">
+                        {res.breakdown.lines.map((line) => (
+                          <div key={line.label} className="flex items-center justify-between gap-2 py-1">
+                            <dt className="text-[#a1a1aa] truncate">{line.label}</dt>
+                            <dd className="flex items-center gap-1.5 font-mono tabular-nums shrink-0">
+                              <span
+                                className={
+                                  line.status === 'fail'
+                                    ? 'text-[#ef4444]'
+                                    : line.status === 'warn'
+                                      ? 'text-[#eab308]'
+                                      : line.status === 'pass'
+                                        ? 'text-[#22c55e]'
+                                        : 'text-[#8e8e98]'
+                                }
+                              >
+                                {line.measured}
+                              </span>
+                              {line.delta !== 0 && (
+                                <span className="text-[10px] text-[#8e8e98]">
+                                  {line.delta > 0 ? `+${line.delta}` : line.delta}
+                                </span>
+                              )}
+                            </dd>
+                          </div>
+                        ))}
+                      </dl>
+                    </div>
+                  );
+                })()}
+              </div>
+            )}
 
             {photo.cv && (
               <div className="space-y-1.5">

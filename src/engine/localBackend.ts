@@ -14,6 +14,8 @@ export interface NativeAiBackendStatus {
   modelsDir: string;
   availableModels: string[];
   serverBinaryFound: boolean;
+  serverBinaryPath: string | null;
+  expectedBinaryDir: string;
   gpuLayers: number;
   cpuThreads: number;
   webGpuAvailable: boolean;
@@ -70,6 +72,8 @@ export async function getBackendStatus(): Promise<NativeAiBackendStatus> {
         models_dir: string;
         available_models: string[];
         server_binary_found: boolean;
+        server_binary_path?: string | null;
+        expected_binary_dir?: string;
         gpu_layers: number;
       }>('ai_backend_status');
       return {
@@ -80,6 +84,8 @@ export async function getBackendStatus(): Promise<NativeAiBackendStatus> {
         modelsDir: s.models_dir,
         availableModels: s.available_models,
         serverBinaryFound: s.server_binary_found,
+        serverBinaryPath: s.server_binary_path || null,
+        expectedBinaryDir: s.expected_binary_dir || `${s.models_dir}\\..\\bin`,
         gpuLayers: s.gpu_layers,
         cpuThreads,
         webGpuAvailable,
@@ -97,10 +103,20 @@ export async function getBackendStatus(): Promise<NativeAiBackendStatus> {
     modelsDir: '%LOCALAPPDATA%\\KuroRoom\\models',
     availableModels: [],
     serverBinaryFound: false,
+    serverBinaryPath: null,
+    expectedBinaryDir: '%LOCALAPPDATA%\\KuroRoom\\bin',
     gpuLayers: 99,
     cpuThreads,
     webGpuAvailable,
   };
+}
+
+export async function openLocalFolder(path: string): Promise<void> {
+  const invoke = getTauriInvoke();
+  if (!invoke) {
+    throw new Error('Open folder is available inside the native Windows desktop app.');
+  }
+  await invoke('open_local_folder', { path });
 }
 
 export async function startBuiltInBackend(

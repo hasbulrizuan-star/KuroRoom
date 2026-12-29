@@ -30,6 +30,8 @@ pub struct AiBackendStatus {
     pub models_dir: String,
     pub available_models: Vec<String>,
     pub server_binary_found: bool,
+    pub server_binary_path: Option<String>,
+    pub expected_binary_dir: String,
     pub gpu_layers: i32,
 }
 
