@@ -12,6 +12,9 @@ permissions:
 jobs:
   build-windows:
     runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -32,18 +35,21 @@ jobs:
           workspaces: src-tauri
 
       - name: Install npm dependencies
-        run: npm install --no-audit --no-fund
+        run: npm install --no-audit --no-fund --legacy-peer-deps
 
       - name: Generate Windows app icons
         run: |
           node scripts/make-app-icon.mjs
-          npx --yes @tauri-apps/cli@2 icon src-tauri/app-icon.png
+          ls -la src-tauri/icons
 
       - name: Type-check frontend
         run: npm run lint
 
+      - name: Build web frontend bundle
+        run: npm run build
+
       - name: Build Tauri Windows installers (.exe & .msi)
-        run: npx --yes @tauri-apps/cli@2 build --bundles nsis,msi
+        run: npx --yes @tauri-apps/cli@2 build --bundles nsis,msi --verbose
 
       - name: Upload Windows installers artifact
         uses: actions/upload-artifact@v4
