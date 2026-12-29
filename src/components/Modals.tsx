@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { X, RefreshCw, Download, Copy, CheckCircle2, AlertCircle } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { X, RefreshCw, Download, Copy, CheckCircle2, AlertCircle, Play, Square } from 'lucide-react';
 import {
   CopySectionKey,
   CopySelectionState,
@@ -9,6 +9,13 @@ import {
 import { COPY_PRESETS } from '../engine/toneMath';
 import { testLocalLLMConnection } from '../engine/localLlm';
 import { ExportProgress, ExportSettings } from '../engine/exportPool';
+import {
+  getBackendStatus,
+  NativeAiBackendStatus,
+  RECOMMENDED_GGUF_MODELS,
+  startBuiltInBackend,
+  stopBuiltInBackend,
+} from '../engine/localBackend';
 
 /* ---------- 1. Local LLM Settings Drawer ---------- */
 
@@ -32,6 +39,20 @@ export const LLMSettingsDrawer: React.FC<LLMSettingsDrawerProps> = ({
   const [testMsg, setTestMsg] = useState<string | null>(null);
   const [models, setModels] = useState<string[]>([]);
   const [localStatus, setLocalStatus] = useState<'unknown' | 'online' | 'offline'>(status);
+  const [backendStatus, setBackendStatus] = useState<NativeAiBackendStatus | null>(null);
+  const [selectedGguf, setSelectedGguf] = useState(RECOMMENDED_GGUF_MODELS[0].filename);
+  const [gpuLayers, setGpuLayers] = useState(99);
+  const [backendMsg, setBackendMsg] = useState<string | null>(null);
+  const [backendBusy, setBackendBusy] = useState(false);
+
+  useEffect(() => {
+    if (open) {
+      getBackendStatus().then((st) => {
+        setBackendStatus(st);
+        if (st.availableModels.length > 0) setSelectedGguf(st.availableModels[0]);
+      });
+    }
+  }, [open]);
 
   if (!open) return null;
 
@@ -43,6 +64,39 @@ export const LLMSettingsDrawer: React.FC<LLMSettingsDrawerProps> = ({
           ? 'http://localhost:1234'
           : draft.endpoint;
     setDraft({ ...draft, provider, endpoint });
+  };
+
+  const handleStartBuiltIn = async () => {
+    setBackendBusy(true);
+    setBackendMsg(null);
+    try {
+      const next = await startBuiltInBackend(selectedGguf, gpuLayers, 8192);
+      setBackendStatus(next);
+      setDraft((d) => ({
+        ...d,
+        provider: 'openai-compat',
+        endpoint: next.endpoint,
+        visionModel: selectedGguf,
+        textModel: selectedGguf,
+      }));
+      setLocalStatus('online');
+      setBackendMsg(`Running built-in backend on ${next.endpoint} (-ngl ${gpuLayers}).`);
+    } catch (err) {
+      setBackendMsg(err instanceof Error ? err.message : 'Unable to start built-in backend.');
+    } finally {
+      setBackendBusy(false);
+    }
+  };
+
+  const handleStopBuiltIn = async () => {
+    setBackendBusy(true);
+    try {
+      const next = await stopBuiltInBackend();
+      setBackendStatus(next);
+      setBackendMsg('Built-in AI backend stopped.');
+    } finally {
+      setBackendBusy(false);
+    }
   };
 
   const handleTest = async () => {
@@ -62,21 +116,109 @@ export const LLMSettingsDrawer: React.FC<LLMSettingsDrawerProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 bg-black/65 flex justify-end">
-      <div className="w-full max-w-[400px] bg-[#141416] border-l border-[#2a2a31] h-full flex flex-col">
+      <div className="w-full max-w-[420px] bg-[#141416] border-l border-[#2a2a31] h-full flex flex-col">
         <div className="px-4 py-3 border-b border-[#242429] flex items-center justify-between">
-          <h2 className="text-sm font-semibold text-white">Local LLM Engine</h2>
+          <h2 className="text-sm font-semibold text-white">Local AI Engine</h2>
           <button type="button" onClick={onClose} className="p-1 text-[#8e8e98] hover:text-white">
             <X className="w-4 h-4" />
           </button>
         </div>
 
         <div className="flex-1 overflow-y-auto p-4 space-y-4 text-xs">
-          <p className="text-[#a1a1aa] leading-relaxed">
-            Connect an offline local vision/text server for AI culling critiques and JSON-validated editing commands. Zero cloud APIs are used.
-          </p>
+          {/* Built-In App Backend (Self-Hosted CUDA / llama-server inside Windows Tauri .exe) */}
+          <div className="p-3 rounded bg-[#18181c] border border-[#2a2a32] space-y-2.5">
+            <div className="flex items-center justify-between">
+              <span className="font-semibold text-white">Built-In App Backend</span>
+              <span className="font-mono tabular-nums text-[10.5px] text-[#8e8e98]">
+                {backendStatus?.isDesktop ? 'Desktop Native' : 'Browser Preview'}
+              </span>
+            </div>
+            <p className="text-[11px] text-[#a1a1aa] leading-snug">
+              Runs GGUF vision models directly inside Kuro Room on port <span className="font-mono text-[#e4e4e7]">18432</span> with full GPU offload — no Ollama or LM Studio install needed.
+            </p>
+            {backendStatus && (
+              <div className="text-[10.5px] font-mono tabular-nums text-[#8e8e98] flex flex-wrap gap-x-2 gap-y-0.5">
+                <span>{backendStatus.cpuThreads} CPU threads</span>
+                <span aria-hidden="true">·</span>
+                <span>WebGPU {backendStatus.webGpuAvailable ? 'detected' : 'unavailable'}</span>
+                <span aria-hidden="true">·</span>
+                <span>{backendStatus.running ? 'Running' : 'Stopped'}</span>
+              </div>
+            )}
+            <div className="space-y-1">
+              <label className="block text-[10.5px] text-[#b4b4bc]">Model (.gguf in {backendStatus?.modelsDir || 'models/'})</label>
+              <select
+                value={selectedGguf}
+                onChange={(e) => setSelectedGguf(e.target.value)}
+                className="w-full bg-[#0d0d0f] border border-[#2a2a31] rounded px-2 py-1.5 font-mono text-[10.5px] text-white"
+              >
+                {(backendStatus?.availableModels.length
+                  ? backendStatus.availableModels.map((f) => ({ filename: f, name: f, vramHint: 'Local file' }))
+                  : RECOMMENDED_GGUF_MODELS
+                ).map((m) => (
+                  <option key={m.filename} value={m.filename}>
+                    {m.name} — {m.vramHint}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="space-y-0.5">
+              <div className="flex justify-between text-[10.5px] text-[#b4b4bc]">
+                <span>GPU Offload Layers (-ngl)</span>
+                <span className="font-mono tabular-nums text-[#8e8e98]">{gpuLayers}</span>
+              </div>
+              <input
+                type="range"
+                className="kuro-slider"
+                min={0}
+                max={99}
+                value={gpuLayers}
+                onChange={(e) => setGpuLayers(parseInt(e.target.value, 10))}
+              />
+            </div>
+            <div className="flex items-center gap-2">
+              {backendStatus?.running ? (
+                <button
+                  type="button"
+                  disabled={backendBusy}
+                  onClick={handleStopBuiltIn}
+                  className="px-3 py-1.5 bg-[#2a2a31] hover:bg-[#3a3a43] text-white rounded flex items-center gap-1.5 font-medium"
+                >
+                  <Square className="w-3 h-3" />
+                  <span>Stop Backend</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={backendBusy}
+                  onClick={handleStartBuiltIn}
+                  className="px-3 py-1.5 bg-[#e85d2a] hover:bg-[#f26c3a] text-white rounded flex items-center gap-1.5 font-medium disabled:opacity-50"
+                >
+                  <Play className="w-3 h-3" />
+                  <span>Start Built-In Backend</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setDraft((d) => ({
+                    ...d,
+                    provider: 'openai-compat',
+                    endpoint: 'http://127.0.0.1:18432',
+                  }));
+                }}
+                className="px-2.5 py-1.5 text-[10.5px] border border-[#2f2f37] text-[#d4d4d8] hover:text-white rounded"
+              >
+                Use Port 18432
+              </button>
+            </div>
+            {backendMsg && (
+              <p className="text-[10.5px] text-[#e85d2a] leading-snug">{backendMsg}</p>
+            )}
+          </div>
 
-          <div className="space-y-1.5">
-            <span className="block text-[#d4d4d8] font-medium">Server Preset</span>
+          <div className="border-t border-[#242429] pt-3 space-y-1.5">
+            <span className="block text-[#d4d4d8] font-medium">Or Connect External Local Server</span>
             <div className="grid grid-cols-3 gap-1.5">
               {([
                 ['ollama', 'Ollama'],

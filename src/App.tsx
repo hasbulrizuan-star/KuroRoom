@@ -58,7 +58,7 @@ import {
   testLocalLLMConnection,
 } from './engine/localLlm';
 import { ExportProgress, ExportSettings, runMultiThreadedExport } from './engine/exportPool';
-import { decodeRawFileInBrowser } from './engine/rawDecoder';
+import { decodeRawBatchParallel } from './engine/rawDecoder';
 import { buildInitialCatalog } from './engine/sampleCatalog';
 import { CanvasViewer } from './components/CanvasViewer';
 import { InspectorPanel } from './components/InspectorPanel';
@@ -485,76 +485,128 @@ export default function App() {
         flashNotice('No supported image or RAW files found.');
         return;
       }
-      const newItems: PhotoItem[] = [];
+      const tStart = performance.now();
+      const rawFiles = valid.filter((f) => RAW_EXT_RE.test(f.name));
+      const rasterFiles = valid.filter((f) => !RAW_EXT_RE.test(f.name));
+      const cores = Math.max(1, navigator.hardwareConcurrency || 4);
+
+      let importedCount = 0;
       let lastError = '';
-      for (const file of valid) {
-        const isRaw = RAW_EXT_RE.test(file.name);
+
+      const addDecodedItem = async (
+        file: File,
+        url: string,
+        width: number,
+        height: number,
+        isRaw: boolean,
+        parsedExif: Partial<PhotoItem['exif']>,
+        elapsedMs?: number
+      ) => {
         const ext = (file.name.split('.').pop() || 'IMG').toUpperCase();
-        let url = '';
-        try {
-          let width = 1200;
-          let height = 900;
-          let parsedExif: Partial<PhotoItem['exif']> = {};
-
-          if (isRaw) {
-            flashNotice(`Extracting preview from ${file.name}...`);
-            const decoded = await decodeRawFileInBrowser(file);
-            url = decoded.objectUrl;
-            width = decoded.width;
-            height = decoded.height;
-            parsedExif = decoded.exif;
-          } else {
-            url = URL.createObjectURL(file);
-            const img = await decodeImageElement(url);
-            width = img.naturalWidth || 1200;
-            height = img.naturalHeight || 900;
-          }
-
-          const cv = await analyzeImageCV(url);
-          newItems.push({
-            id: `imp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-            filename: file.name,
-            src: url,
+        const itemId = `imp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        const placeholder: PhotoItem = {
+          id: itemId,
+          filename: file.name,
+          src: url,
+          isRaw,
+          rawMode: 'match-preview',
+          width,
+          height,
+          flag: 'none',
+          rating: 0,
+          colorLabel: 'none',
+          critique: elapsedMs ? `Decoded in ${elapsedMs}ms · analyzing CV...` : 'Analyzing CV...',
+          burstGroupId: null,
+          exportedAt: null,
+          isEdited: false,
+          exif: {
+            camera: parsedExif.camera || (isRaw ? `${ext} Camera` : 'Imported'),
+            lens: parsedExif.lens || '—',
+            focalLength: parsedExif.focalLength || '—',
+            aperture: parsedExif.aperture || '—',
+            shutterSpeed: parsedExif.shutterSpeed || '—',
+            iso: parsedExif.iso || 100,
+            capturedAt:
+              parsedExif.capturedAt ||
+              new Date(file.lastModified).toISOString().slice(0, 19).replace('T', ' '),
+            dimensions: `${width} × ${height}`,
+            fileSize: formatBytes(file.size),
+            format: ext,
+            colorSpace: isRaw ? 'Linear Rec.709' : 'sRGB',
             isRaw,
-            rawMode: 'match-preview',
-            width,
-            height,
-            flag: 'none',
-            rating: 0,
-            colorLabel: 'none',
-            critique: cv.wb.summary,
-            burstGroupId: null,
-            exportedAt: null,
-            isEdited: false,
-            exif: {
-              camera: parsedExif.camera || (isRaw ? `${ext} Camera` : 'Imported'),
-              lens: parsedExif.lens || '—',
-              focalLength: parsedExif.focalLength || '—',
-              aperture: parsedExif.aperture || '—',
-              shutterSpeed: parsedExif.shutterSpeed || '—',
-              iso: parsedExif.iso || 100,
-              capturedAt:
-                parsedExif.capturedAt ||
-                new Date(file.lastModified).toISOString().slice(0, 19).replace('T', ' '),
-              dimensions: `${width} × ${height}`,
-              fileSize: formatBytes(file.size),
-              format: ext,
-              colorSpace: isRaw ? 'Linear Rec.709' : 'sRGB',
-              isRaw,
-            },
-            adjustments: createDefaultAdjustments(),
-            cv,
-            createdAt: Date.now(),
-          });
-        } catch (err) {
-          if (url) URL.revokeObjectURL(url);
-          lastError = err instanceof Error ? err.message : `Could not decode ${file.name}`;
+          },
+          adjustments: createDefaultAdjustments(),
+          cv: null,
+          createdAt: Date.now(),
+        };
+
+        // Stream into UI immediately before CV runs so preview appears with zero lag
+        setPhotos((prev) => [placeholder, ...prev]);
+        setActiveId((prev) => prev || itemId);
+        importedCount++;
+
+        // Run on-device CV telemetry in background right after display
+        try {
+          const cv = await analyzeImageCV(url);
+          setPhotos((prev) =>
+            prev.map((p) => (p.id === itemId ? { ...p, cv, critique: cv.wb.summary } : p))
+          );
+        } catch {
+          // leave preview visible
         }
-      }
-      if (newItems.length > 0) {
-        setPhotos((prev) => [...newItems, ...prev]);
-        setActiveId(newItems[0].id);
-        flashNotice(`Imported ${newItems.length} photo(s)`);
+      };
+
+      // 1. Decode all raster images concurrently
+      const rasterTask = Promise.all(
+        rasterFiles.map(async (file) => {
+          const url = URL.createObjectURL(file);
+          try {
+            const img = await decodeImageElement(url);
+            await addDecodedItem(
+              file,
+              url,
+              img.naturalWidth || 1200,
+              img.naturalHeight || 900,
+              false,
+              {}
+            );
+          } catch (err) {
+            URL.revokeObjectURL(url);
+            lastError = err instanceof Error ? err.message : `Could not decode ${file.name}`;
+          }
+        })
+      );
+
+      // 2. Decode all RAW files across full CPU Web Worker pool in parallel
+      const rawTask =
+        rawFiles.length > 0
+          ? (() => {
+              flashNotice(
+                `Extracting ${rawFiles.length} RAW preview(s) across ${Math.min(cores, rawFiles.length)} CPU thread(s)...`
+              );
+              return decodeRawBatchParallel(rawFiles, (file, result, error) => {
+                if (result) {
+                  void addDecodedItem(
+                    file,
+                    result.objectUrl,
+                    result.width,
+                    result.height,
+                    true,
+                    result.exif,
+                    result.elapsedMs
+                  );
+                } else if (error) {
+                  lastError = error;
+                }
+              });
+            })()
+          : Promise.resolve();
+
+      await Promise.all([rasterTask, rawTask]);
+      const totalMs = Math.round(performance.now() - tStart);
+
+      if (importedCount > 0) {
+        flashNotice(`Imported ${importedCount} photo(s) in ${totalMs}ms (${Math.min(cores, valid.length)} threads)`);
       } else {
         flashNotice(lastError || 'Could not decode selected file in browser.');
       }
